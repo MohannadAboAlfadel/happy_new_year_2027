@@ -5,11 +5,12 @@ import '@fontsource/ibm-plex-mono/latin-400.css'
 import '@fontsource/ibm-plex-mono/latin-500.css'
 import '@fontsource/ibm-plex-mono/latin-600.css'
 import './style.css'
-import { AudioDesign } from './audio/Audio'
+import { AudioDesign, isTypingAt } from './audio/Audio'
 import { brand, chapterAt, duration, frame, quality, type Quality } from './config'
 import { CodeEditor } from './editor/CodeEditor'
 import { compileFuture } from './future'
 import { mount, View } from './studio/View'
+import { exposeExport } from './export'
 
 const theme = {
   night: brand.midnight, slate: brand.slate, amber: brand.amber,
@@ -28,7 +29,8 @@ async function run() {
   mount(app)
   const view = new View()
   const audio = new AudioDesign()
-  let recording = params.get('record') === '1'
+  const exporting = params.get('export') === '1'
+  let recording = exporting || params.get('record') === '1'
   const requestedQuality = params.get('quality')
   let automatic = !validQuality(requestedQuality)
   let preset: Quality = validQuality(requestedQuality) ? requestedQuality : 'medium'
@@ -128,6 +130,12 @@ async function run() {
   })
   sizeObserver.observe(view.reel)
 
+  function drawFrame(current: number, motion: boolean) {
+    engine.render(current)
+    editor.render(current, engine.cues, motion)
+    view.update(current, chapterAt(current), engine.countdownFrom, engine.message, engine.previousYear)
+  }
+
   function animate(now: number) {
     raf = requestAnimationFrame(animate)
     if (!playing && !dirty) return
@@ -136,8 +144,7 @@ async function run() {
       const elapsedFrames = Math.floor((now - startedAt) * frame.fps / 1000)
       time = Math.min(duration, Math.max(old, elapsedFrames / frame.fps))
       audio.process(old, time)
-      const typing = time < 2.85 || [3, 6, 10, 12, 16].some(mark => time >= mark && time < mark + .52)
-      if (typing && time - lastType > .067) {
+      if (isTypingAt(time) && time - lastType > .067) {
         audio.type(time)
         lastType = time
       }
@@ -153,9 +160,7 @@ async function run() {
       }
     }
     if (time !== previousFrame || dirty) {
-      engine.render(time)
-      editor.render(time, engine.cues, playing)
-      view.update(time, chapterAt(time), engine.countdownFrom, engine.message, engine.previousYear)
+      drawFrame(time, playing)
       previousFrame = time
     }
     if (time === duration) setPlaying(false)
@@ -239,7 +244,8 @@ async function run() {
   document.addEventListener('keydown', keydown)
   document.addEventListener('fullscreenchange', fullscreenChanged)
   document.addEventListener('visibilitychange', visibility)
-  raf = requestAnimationFrame(animate)
+  if (exporting) exposeExport(view.reel, drawFrame)
+  else raf = requestAnimationFrame(animate)
   app.dataset.ready = 'true'
   app.dataset.targetFps = String(frame.fps)
 

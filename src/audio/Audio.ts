@@ -1,10 +1,17 @@
-import { seed, seededRandom } from '../config'
+import { duration, frame, seed, seededRandom } from '../config'
 import { bursts } from '../effects/particles'
 
 interface Cue { time: number; play: (late: number) => void }
 
+export const exportSampleRate = 48000
+
+export const isTypingAt = (time: number) => time < 2.85
+  || [3, 6, 10, 12, 16].some(mark => time >= mark && time < mark + .52)
+
 export class AudioDesign {
-  private context?: AudioContext
+  private context?: BaseAudioContext
+  private realtime?: AudioContext
+  private cueTime?: number
   private output?: GainNode
   private noise?: AudioBuffer
   private readonly live = new Set<AudioScheduledSourceNode>()
@@ -35,18 +42,44 @@ export class AudioDesign {
       this.stop()
       return
     }
-    if (!this.context) {
-      this.context = new AudioContext()
-      this.output = this.context.createGain()
-      this.output.gain.value = .67
-      this.output.connect(this.context.destination)
-      this.noise = this.context.createBuffer(1, this.context.sampleRate * 5, this.context.sampleRate)
-      const random = seededRandom(seed + 506)
-      const channel = this.noise.getChannelData(0)
-      for (let i = 0; i < channel.length; i++) channel[i] = random() * 2 - 1
+    if (!this.realtime) {
+      this.realtime = new AudioContext()
+      this.configure(this.realtime)
     }
-    await this.context.resume()
-    this.enabled = this.context.state === 'running'
+    await this.realtime.resume()
+    this.enabled = this.realtime.state === 'running'
+  }
+
+  private configure(context: BaseAudioContext) {
+    this.context = context
+    this.output = context.createGain()
+    this.output.gain.value = .67
+    this.output.connect(context.destination)
+    this.noise = context.createBuffer(1, context.sampleRate * 5, context.sampleRate)
+    const random = seededRandom(seed + 506)
+    const channel = this.noise.getChannelData(0)
+    for (let i = 0; i < channel.length; i++) channel[i] = random() * 2 - 1
+  }
+
+  static async renderOffline() {
+    const context = new OfflineAudioContext(1, duration * exportSampleRate, exportSampleRate)
+    const audio = new AudioDesign()
+    audio.configure(context)
+    audio.enabled = true
+    for (const cue of audio.cues) {
+      audio.cueTime = cue.time
+      cue.play(0)
+    }
+    let last = 0
+    for (let index = 0; index < duration * frame.fps; index++) {
+      const time = index / frame.fps
+      if (isTypingAt(time) && time - last > .067) {
+        audio.cueTime = time
+        audio.type(time)
+        last = time
+      }
+    }
+    return context.startRendering()
   }
 
   process(last: number, time: number) {
@@ -70,7 +103,7 @@ export class AudioDesign {
   private envelope(source: AudioScheduledSourceNode, seconds: number, gain: number, rise: boolean, input: AudioNode = source) {
     if (!this.context || !this.output || seconds < .035) return
     const context = this.context
-    const now = context.currentTime
+    const now = this.cueTime ?? context.currentTime
     const envelope = context.createGain()
     envelope.gain.setValueAtTime(.0001, now)
     envelope.gain.exponentialRampToValueAtTime(gain, now + seconds * (rise ? .84 : .08))
@@ -92,8 +125,9 @@ export class AudioDesign {
     if (!this.context || seconds < .035) return
     const source = this.context.createOscillator()
     source.type = type
-    source.frequency.setValueAtTime(from, this.context.currentTime)
-    source.frequency.exponentialRampToValueAtTime(to, this.context.currentTime + seconds)
+    const start = this.cueTime ?? this.context.currentTime
+    source.frequency.setValueAtTime(from, start)
+    source.frequency.exponentialRampToValueAtTime(to, start + seconds)
     this.envelope(source, seconds, gain, rise)
   }
 
@@ -116,6 +150,6 @@ export class AudioDesign {
 
   dispose() {
     this.stop()
-    void this.context?.close()
+    void this.realtime?.close()
   }
 }
